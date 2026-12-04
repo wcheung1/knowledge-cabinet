@@ -56,6 +56,7 @@
         .box-content h2 { font-size: 20px; } .box-content h3 { font-size: 17px; } .box-content h4 { font-size: 15px; }
         .box-content ul, .box-content ol { margin: 6px 0; padding-left: 26px; }
         .box-content li { margin: 4px 0; }
+        .box-content li > p { margin: 4px 0; }
         .box-content li > ul, .box-content li > ol { margin: 4px 0; }
         .box-content hr { border: none; border-top: 1px solid #e1e6ea; margin: 16px 0; }
         .box-content blockquote { margin: 8px 0; padding: 4px 14px; border-left: 3px solid #d4dbe0; color: #5d6d7e; }
@@ -277,7 +278,7 @@
         .ai-bubble pre { background: #2c3e50; color: #ecf0f1; padding: 10px; border-radius: 6px; overflow-x: auto; margin: 8px 0; }
         .ai-bubble pre code { background: none; color: inherit; padding: 0; }
         .ai-bubble h3 { font-size: 15px; margin: 10px 0 4px; }
-        .ai-bubble ul { margin: 6px 0; padding-left: 20px; }
+        .ai-bubble ul, .ai-bubble ol { margin: 6px 0; padding-left: 22px; }
 
         .ai-foot { display: flex; gap: 6px; padding: 10px; border-top: 1px solid #e6e9ef; background: #fff; flex-shrink: 0; align-items: flex-end; }
         #aiInput { flex-grow: 1; resize: none; border: 1px solid #cfd6dd; border-radius: 6px; padding: 8px 10px;
@@ -1295,15 +1296,59 @@
              而家大段一律用 Range 直接插入 DOM，2MB 都係一兩秒內。
            =================================================================== */
         function insertHtmlAtRange(el, range, html) {
+            const moveCaretToEnd = () => {
+                const sel = window.getSelection();
+                if (!sel) return;
+                const r = document.createRange();
+                r.selectNodeContents(el);
+                r.collapse(false);
+                sel.removeAllRanges();
+                sel.addRange(r);
+            };
+            if (kcIsBlank(el)) {
+                el.innerHTML = html;
+                moveCaretToEnd();
+                return;
+            }
             if (range && el.contains(range.commonAncestorContainer)) {
                 range.deleteContents();
+                if (kcIsBlank(el)) {
+                    el.innerHTML = html;
+                    moveCaretToEnd();
+                    return;
+                }
                 const frag = range.createContextualFragment(html);
                 const last = frag.lastChild;
-                range.insertNode(frag);
+                const hasBlock = !!frag.querySelector('p,ol,ul,pre,table,blockquote,h1,h2,h3,h4,h5,h6,hr,div');
+                // 游標喺頂層 <p> 入面而要貼區塊元素（例如 <ol>/<pre>）嗰陣，先拆開個 <p> 避免非法巢狀
+                let pNode = range.startContainer;
+                if (pNode.nodeType === 3) pNode = pNode.parentNode;
+                const directP = (hasBlock && pNode && pNode.closest) ? pNode.closest('p') : null;
+                if (directP && directP.parentNode === el) {
+                    const tailRange = document.createRange();
+                    tailRange.setStart(range.endContainer, range.endOffset);
+                    tailRange.setEnd(directP, directP.childNodes.length);
+                    const tailFrag = tailRange.extractContents();
+                    directP.after(frag);
+                    if (tailFrag.textContent.trim() || tailFrag.querySelector('img,table,hr,br')) {
+                        const tailP = document.createElement('p');
+                        tailP.appendChild(tailFrag);
+                        if (!kcIsBlank(tailP)) {
+                            if (last && last.parentNode) last.after(tailP);
+                            else el.appendChild(tailP);
+                        }
+                    }
+                    if (kcIsBlank(directP)) directP.remove();
+                } else {
+                    range.insertNode(frag);
+                }
                 if (last) {
                     const sel = window.getSelection();
-                    range.setStartAfter(last); range.collapse(true);
-                    sel.removeAllRanges(); sel.addRange(range);
+                    if (sel) {
+                        const r = document.createRange();
+                        r.setStartAfter(last); r.collapse(true);
+                        sel.removeAllRanges(); sel.addRange(r);
+                    }
                 }
             } else {
                 el.insertAdjacentHTML('beforeend', html);
@@ -1314,10 +1359,14 @@
             const el = e.target && e.target.closest && e.target.closest('#mainContainer .box-content[contenteditable="true"]');
             if (!el) return;
             const text = e.clipboardData.getData('text/plain');
-            if (!text) return;
+            const rawHtml = e.clipboardData.getData('text/html');
+            if (!text && !rawHtml) return;
             const big = text.length > BIG_PASTE_CHARS;
-            let { html, converted } = decideRichPaste(text, e.clipboardData.getData('text/html'));
-            if (!converted && !big) return;   // 普通細段 → 由得瀏覽器照舊貼
+            let { html, converted } = decideRichPaste(text, rawHtml);
+            // 瀏覽器原生貼上同 execCommand('insertHTML') 會靜靜雞食走 <ol start="2"> / <li value="2">，
+            // 令 1, 2, 3, 4 全部重設成 1。見到有編號起點就自己用 Range 插入，保住原編號。
+            const preserveListNums = /<ol\b[^>]*\bstart\s*=/i.test(html) || /<li\b[^>]*\bvalue\s*=/i.test(html);
+            if (!converted && !big && !preserveListNums) return;   // 普通細段 → 由得瀏覽器照舊貼
 
             // preventDefault 一定要喺任何 await 之前做，同埋要趁仲未彈對話框記低游標位置
             e.preventDefault();
@@ -1330,7 +1379,9 @@
                 if (!converted) html = escapeHTML(normalizePasted(text)).replace(/\n/g, '<br>');
                 el.focus();
                 insertHtmlAtRange(el, range, html);
-            } else if (!document.execCommand('insertHTML', false, html)) {
+            } else {
+                // 統一用 insertHtmlAtRange（唔再用 execCommand('insertHTML')）：
+                // 避免瀏覽器刪走 <ol start="..."> 屬性；復原功能已經由我哋自己嘅 Ctrl+Z 快照接手。
                 insertHtmlAtRange(el, range, html);
             }
             markDirty(); commit(); refreshPlaceholders(); scheduleAutoSave();
@@ -2387,43 +2438,112 @@ ctx.text,
             return 'left';
         }
 
+        function aiLineIndent(l) {
+            const m = String(l).match(/^([ \t]*)/);
+            return m ? m[1].replace(/\t/g, '    ').length : 0;
+        }
+        function aiStripIndent(l, n) {
+            if (!n) return l;
+            let s = String(l), removed = 0, idx = 0;
+            while (idx < s.length && removed < n) {
+                if (s[idx] === ' ') { removed += 1; idx += 1; }
+                else if (s[idx] === '\t') { removed += 4; idx += 1; }
+                else break;
+            }
+            return s.slice(idx);
+        }
+
         function aiConvert(md, mode) {
             const lines = normalizePasted(md).split('\n');
             const inline = mode === 'html' ? aiInlineHtml : (mode === 'wa' ? aiInlineWa : aiInlinePlain);
             const out = [];
-            let inCode = false, code = [];
-            const stack = [];   // 巢狀清單：[{tag:'ul'|'ol', indent:縮排空格數}]
+            let inCode = false, code = [], codeIndent = 0;
+            // 巢狀清單：[{ tag:'ul'|'ol', indent:縮排空格數, liOpen:有冇未收口嘅<li>, nextNum:下一個預期編號 }]
+            const stack = [];
 
+            function closeLi(entry) {
+                if (mode === 'html' && entry && entry.liOpen) {
+                    out.push('</li>');
+                    entry.liOpen = false;
+                }
+            }
             function closeLists(toIndent) {
                 while (stack.length && stack[stack.length - 1].indent > toIndent) {
                     const top = stack.pop();
-                    // 收返個 </li>：巢狀清單應該擺喺上一個 <li> 入面，唔係做佢隔籬
-                    if (mode === 'html') out.push('</' + top.tag + '>' + (top.insideLi ? '</li>' : ''));
+                    closeLi(top);
+                    if (mode === 'html') out.push('</' + top.tag + '>');
                 }
             }
             function closeAllLists() { closeLists(-1); }
+            // 非清單區塊（段落、程式碼、引言、表格）如果縮排深過外層清單，就歸入上一個 <li> 入面，
+            // 唔好拆斷個 <ol>；否則先收埋清單。
+            function adjustListsForBlock(lineIndent) {
+                if (mode === 'html' && stack.length && lineIndent > stack[0].indent) {
+                    closeLists(lineIndent - 1);
+                } else {
+                    closeAllLists();
+                }
+            }
+            function openListTag(tag, startNum) {
+                return (tag === 'ol' && startNum !== 1) ? ('<ol start="' + startNum + '">') : ('<' + tag + '>');
+            }
             function flushCode() {
-                if (mode === 'html') out.push('<pre style="background:#f1f3f7;padding:10px;border-radius:6px;font-family:Consolas,Menlo,monospace;font-size:13px;white-space:pre-wrap">' + aiEscape(code.join('\n')) + '</pre>');
-                else if (mode === 'wa') out.push('```\n' + code.join('\n') + '\n```');
-                else out.push(code.join('\n'));
+                const body = code.map(c => aiStripIndent(c, codeIndent)).join('\n');
+                if (mode === 'html') out.push('<pre style="background:#f1f3f7;padding:10px;border-radius:6px;font-family:Consolas,Menlo,monospace;font-size:13px;white-space:pre-wrap">' + aiEscape(body) + '</pre>');
+                else if (mode === 'wa') out.push('```\n' + body + '\n```');
+                else out.push(body);
                 code = [];
+                codeIndent = 0;
             }
 
             for (let i = 0; i < lines.length; i++) {
                 const line = lines[i];
 
                 if (/^\s*```/.test(line)) {
-                    if (inCode) { flushCode(); inCode = false; } else { closeAllLists(); inCode = true; }
+                    if (inCode) {
+                        flushCode();
+                        inCode = false;
+                    } else {
+                        const ind = aiLineIndent(line);
+                        adjustListsForBlock(ind);
+                        codeIndent = (mode === 'html' && stack.length) ? ind : 0;
+                        inCode = true;
+                    }
                     continue;
                 }
                 if (inCode) { code.push(line); continue; }
-                if (!line.trim()) { closeAllLists(); if (mode !== 'html') out.push(''); continue; }
+                if (!line.trim()) {
+                    if (mode === 'html' && stack.length) {
+                        // 空行後面如果係延續同一個清單（下一項清單，或者縮排屬於上一個 <li> 嘅內容），
+                        // 就唔好拆斷 <ol>/<ul>，免得編號重新由 1 數過
+                        const nextIdx = aiNextNonBlank(lines, i + 1);
+                        let keepList = false;
+                        if (nextIdx !== -1) {
+                            const nl = lines[nextIdx];
+                            const nInd = aiLineIndent(nl);
+                            const nUl = nl.match(/^([ \t]*)[-*+]\s+(.*)$/);
+                            const nOl = nl.match(/^([ \t]*)(\d+)[.)]\s+(.*)$/);
+                            if (nUl || nOl) {
+                                const nTag = nUl ? 'ul' : 'ol';
+                                keepList = stack.some(s => s.indent === nInd && s.tag === nTag)
+                                        || nInd > stack[stack.length - 1].indent;
+                            } else if (nInd > stack[0].indent && !/^\s*(?:#{1,6}\s+|([-*_])\s*\1\s*\1[\s\-*_]*$)/.test(nl)) {
+                                keepList = true;
+                            }
+                        }
+                        if (!keepList) closeAllLists();
+                    } else {
+                        closeAllLists();
+                        if (mode !== 'html') out.push('');
+                    }
+                    continue;
+                }
 
                 // ---- 表格：一行 |…|…| 之後跟住一行 |---|---| ----
                 // （中間夾咗空行都照認：有啲地方複製出嚟每行之間會多咗一行空行）
                 const sepAt = aiIsTableRow(line) ? aiNextNonBlank(lines, i + 1) : -1;
                 if (sepAt !== -1 && aiIsTableSep(lines[sepAt])) {
-                    closeAllLists();
+                    adjustListsForBlock(aiLineIndent(line));
                     const head = aiSplitRow(line);
                     const aligns = aiSplitRow(lines[sepAt]).map(aiAlignOf);
                     const rows = [];
@@ -2476,45 +2596,54 @@ ctx.text,
                 // 引言 >
                 const bq = line.match(/^\s*>\s?(.*)$/);
                 if (bq) {
-                    closeAllLists();
+                    adjustListsForBlock(aiLineIndent(line));
                     out.push(mode === 'html' ? '<blockquote>' + inline(bq[1]) + '</blockquote>' : '> ' + inline(bq[1]));
                     continue;
                 }
-                // 清單（支援縮排巢狀）
+                // 清單（支援縮排巢狀＋保留編號起點）
                 const ul = line.match(/^([ \t]*)[-*+]\s+(.*)$/);
                 const ol = line.match(/^([ \t]*)(\d+)[.)]\s+(.*)$/);
                 if (ul || ol) {
                     const rawIndent = (ul ? ul[1] : ol[1]).replace(/\t/g, '    ');
                     const indent = rawIndent.length;
                     const want = ul ? 'ul' : 'ol';
+                    const num = ol ? parseInt(ol[2], 10) : 1;
                     const txt = ul ? ul[2] : ol[3];
                     if (mode === 'html') {
                         closeLists(indent);
-                        const top = stack[stack.length - 1];
+                        let top = stack[stack.length - 1];
                         if (!top || top.indent < indent) {
-                            let insideLi = false;
-                            if (stack.length && out.length && /<\/li>$/.test(out[out.length - 1])) {
-                                out[out.length - 1] = out[out.length - 1].replace(/<\/li>$/, '');
-                                insideLi = true;   // 呢個子清單係包喺上一個 <li> 入面
-                            }
-                            out.push('<' + want + '>');
-                            stack.push({ tag: want, indent: indent, insideLi: insideLi });
-                        }
-                        else if (top.tag !== want) {
-                            out.push('</' + top.tag + '>' + (top.insideLi ? '</li>' : ''));
+                            // 本身喺上一個 <li> 入面就唔好收口，子清單直接包喺嗰個 <li> 入面
+                            out.push(openListTag(want, num));
+                            top = { tag: want, indent: indent, liOpen: false, nextNum: want === 'ol' ? num : 0 };
+                            stack.push(top);
+                        } else if (top.tag !== want) {
+                            closeLi(top);
+                            out.push('</' + top.tag + '>');
                             stack.pop();
-                            out.push('<' + want + '>');
-                            stack.push({ tag: want, indent: indent, insideLi: false });
+                            out.push(openListTag(want, num));
+                            top = { tag: want, indent: indent, liOpen: false, nextNum: want === 'ol' ? num : 0 };
+                            stack.push(top);
+                        } else {
+                            closeLi(top);
                         }
-                        out.push('<li>' + inline(txt) + '</li>');
+                        if (want === 'ol' && num > top.nextNum) {
+                            out.push('<li value="' + num + '">' + inline(txt));
+                            top.nextNum = num + 1;
+                        } else {
+                            out.push('<li>' + inline(txt));
+                            if (want === 'ol') top.nextNum++;
+                        }
+                        top.liOpen = true;
                     } else {
                         const pad = '　'.repeat(Math.min(3, Math.floor(indent / 2)));
                         out.push(pad + (ul ? '• ' : (ol[2] + '. ')) + inline(txt));
                     }
                     continue;
                 }
-                closeAllLists();
-                out.push(mode === 'html' ? '<p>' + inline(line) + '</p>' : inline(line));
+                const ind = aiLineIndent(line);
+                adjustListsForBlock(ind);
+                out.push(mode === 'html' ? '<p>' + inline(stack.length ? line.trim() : line) + '</p>' : inline(line));
             }
             if (inCode && code.length) flushCode();
             closeAllLists();
