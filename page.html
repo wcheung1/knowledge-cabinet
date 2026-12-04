@@ -1215,10 +1215,14 @@
             const cleanHtml = rawHtml ? sanitizeHTML(rawHtml) : '';
             // 剪貼簿嗰份 HTML 有冇真格式？（由純文字複製出嚟嗰啲，多數係一堆 span，冇 tag）
             const hasRealTags = /<(strong|b|em|i|h[1-6]|ul|ol|li|table|pre|blockquote)\b/i.test(cleanHtml);
-            //  · 文字入面有 **粗體** / # 標題 / ``` / | 表格 | → 一定係 Markdown 原始碼，轉佢
+            const hasPre = /<pre\b/i.test(cleanHtml);
+            //  · 文字入面有 **粗體** / __粗體__ / # 標題 / ``` / | 表格 | / ~~刪除線~~ / [連結](網址) → 一定係 Markdown 原始碼，轉佢
+            //  · 唔係程式碼區塊（<pre>）而內文有 `行內程式碼` 或 &#x...; 編碼 → 都係未轉換嘅 Markdown，轉佢
             //  · 冇真格式 tag 而又似 Markdown → 都轉
             //  · 其餘就用返 HTML（例如由 Word、網頁複製過嚟嗰啲真格式）
-            if (strongMarkdown(text) || (!hasRealTags && looksLikeMarkdown(text)))
+            if (strongMarkdown(text)
+                || (!hasPre && (MD_INLINE_CODE.test(text) || MD_ENTITY.test(text)))
+                || (!hasRealTags && looksLikeMarkdown(text)))
                 return { html: aiConvert(text, 'html'), converted: true };
             if (cleanHtml.trim()) return { html: cleanHtml, converted: false };
             return { html: escapeHTML(text).replace(/\n/g, '<br>'), converted: false };
@@ -2348,19 +2352,51 @@ ctx.text,
             return String(text).replace(AI_ESCAPABLE, (m, c) => { bag.push(c); return '\u0003' + (bag.length - 1) + '\u0003'; });
         }
 
+        // 解碼 Markdown 入面常見嘅 HTML 數值編碼（例如 &#x793A; → 示、&#x7E3D; → 總）同常見命名符號。
+        // 喺 aiEscape 之前先解碼，所以就算有人寫 &#x3C;script&#x3E; 都一樣會俾後面 aiEscape 轉安全，冇 XSS 風險。
+        const AI_NAMED_ENTITIES = {
+            nbsp: ' ', ndash: '–', mdash: '—', hellip: '…',
+            lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”',
+            quot: '"', apos: "'", lt: '<', gt: '>', amp: '&'
+        };
+        function aiDecodeEntities(s) {
+            return String(s).replace(/&(?:#x([0-9a-fA-F]{1,6})|#([0-9]{1,7})|([a-zA-Z]+));/g, (m, hex, dec, name) => {
+                if (name) {
+                    const k = name.toLowerCase();
+                    return Object.prototype.hasOwnProperty.call(AI_NAMED_ENTITIES, k) ? AI_NAMED_ENTITIES[k] : m;
+                }
+                const cp = hex ? parseInt(hex, 16) : parseInt(dec, 10);
+                if (!cp || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return m;
+                if (cp < 0x20 && cp !== 0x09 && cp !== 0x0A) return m;
+                try { return String.fromCodePoint(cp); } catch (e) { return m; }
+            });
+        }
+
         function aiInlineHtml(t) {
-            const codes = [], esc = [];
+            const codes = [], esc = [], urls = [];
             let h = String(t);
-            // 1) 先抽走 `code`：入面嘅嘢一律原封不動（連反斜線都唔應該拆）
+            // 1) 先抽走 `code`：入面嘅嘢一律原封不動（連反斜線同 &#x...; 都唔拆）
             h = h.replace(/`([^`]+)`/g, (m, c) => { codes.push(c); return '\u0001' + (codes.length - 1) + '\u0001'; });
             // 2) 再抽走反斜線轉義
             h = aiPullEscapes(h, esc);
-            // 3) 之後先做 HTML escape 同各種語法
+            // 3) 解碼 &#x793A; 之類嘅 HTML 字元編碼
+            h = aiDecodeEntities(h);
+            // 4) 做 HTML escape，再先收起連結網址（避免網址入面嘅 _ 或 * 俾下面粗體／斜體搞爛）
             h = aiEscape(h);
-            h = h.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<a href="$2">$1</a>');
-            h = h.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-            h = h.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+            h = h.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, label, url) => {
+                if (/^\s*javascript:/i.test(url)) return label;
+                urls.push(url);
+                return '\u0004' + (urls.length - 1) + '\u0005' + label + '\u0006';
+            });
+            // 5) 粗體／斜體／刪除線（同時支援 **...** 同 __...__，並避開 UD-Q4_K_XL 呢啲英文詞入面嘅底線）
+            h = h.replace(/(^|[^A-Za-z0-9_])___(?!\s|_)((?:(?!___).)*?[^\s_])___(?![A-Za-z0-9_])/g, '$1<strong><em>$2</em></strong>');
+            h = h.replace(/\*\*(?!\s|\*)((?:(?!\*\*).)*?[^\s*])\*\*/g, '<strong>$1</strong>');
+            h = h.replace(/(^|[^A-Za-z0-9_])__(?!\s|_)((?:(?!__).)*?[^\s_])__(?![A-Za-z0-9_])/g, '$1<strong>$2</strong>');
+            h = h.replace(/(^|[^*])\*(?!\s)([^*\n]*?[^\s*])\*(?!\*)/g, '$1<em>$2</em>');
+            h = h.replace(/(^|[^A-Za-z0-9_])_(?!\s|_)([^_\n]*?[^\s_])_(?![A-Za-z0-9_])/g, '$1<em>$2</em>');
             h = h.replace(/~~([^~]+)~~/g, '<s>$1</s>');
+            h = h.replace(/\u0004(\d+)\u0005([\s\S]*?)\u0006/g, (m, i, label) =>
+                '<a href="' + urls[+i].replace(/"/g, '&quot;') + '">' + label + '</a>');
             h = h.replace(/\u0001(\d+)\u0001/g, (m, i) =>
                 '<code style="font-family:Consolas,Menlo,monospace;background:#f1f3f7;padding:1px 4px;border-radius:3px">' + aiEscape(codes[+i]) + '</code>');
             return h.replace(/\u0003(\d+)\u0003/g, (m, i) => aiEscape(esc[+i]));
@@ -2370,12 +2406,14 @@ ctx.text,
             let x = String(t);
             x = x.replace(/`([^`]+)`/g, (m, c) => { codes.push(c); return '\u0001' + (codes.length - 1) + '\u0001'; });
             x = aiPullEscapes(x, esc);
+            x = aiDecodeEntities(x);
             x = x.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '$1 ($2)');
             // ⚠ 要先收起粗體先至轉斜體：唔係嘅話 **粗體** 變咗 *粗體* 之後，
             // 會即刻俾下面條斜體 regex 再食一次，變埋 _粗體_。
             const bolds = [];
-            x = x.replace(/\*\*([^*]+)\*\*/g, (m, b) => { bolds.push(b); return '\u0002' + (bolds.length - 1) + '\u0002'; });
-            x = x.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1_$2_');   // 斜體係底線
+            x = x.replace(/\*\*(?!\s|\*)((?:(?!\*\*).)*?[^\s*])\*\*/g, (m, b) => { bolds.push(b); return '\u0002' + (bolds.length - 1) + '\u0002'; });
+            x = x.replace(/(^|[^A-Za-z0-9_])__(?!\s|_)((?:(?!__).)*?[^\s_])__(?![A-Za-z0-9_])/g, (m, pre, b) => { bolds.push(b); return pre + '\u0002' + (bolds.length - 1) + '\u0002'; });
+            x = x.replace(/(^|[^*])\*(?!\s)([^*\n]*?[^\s*])\*(?!\*)/g, '$1_$2_');   // 斜體係底線
             x = x.replace(/\u0002(\d+)\u0002/g, (m, i) => '*' + bolds[+i] + '*');   // WhatsApp 粗體係單星
             x = x.replace(/~~([^~]+)~~/g, '~$1~');
             x = x.replace(/\u0001(\d+)\u0001/g, (m, i) => codes[+i]);
@@ -2386,9 +2424,13 @@ ctx.text,
             let x = String(t);
             x = x.replace(/`([^`]+)`/g, (m, c) => { codes.push(c); return '\u0001' + (codes.length - 1) + '\u0001'; });
             x = aiPullEscapes(x, esc);
+            x = aiDecodeEntities(x);
             x = x.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '$1（$2）')
-                 .replace(/\*\*([^*]+)\*\*/g, '$1')
-                 .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1$2')
+                 .replace(/(^|[^A-Za-z0-9_])___(?!\s|_)((?:(?!___).)*?[^\s_])___(?![A-Za-z0-9_])/g, '$1$2')
+                 .replace(/\*\*(?!\s|\*)((?:(?!\*\*).)*?[^\s*])\*\*/g, '$1')
+                 .replace(/(^|[^A-Za-z0-9_])__(?!\s|_)((?:(?!__).)*?[^\s_])__(?![A-Za-z0-9_])/g, '$1$2')
+                 .replace(/(^|[^*])\*(?!\s)([^*\n]*?[^\s*])\*(?!\*)/g, '$1$2')
+                 .replace(/(^|[^A-Za-z0-9_])_(?!\s|_)([^_\n]*?[^\s_])_(?![A-Za-z0-9_])/g, '$1$2')
                  .replace(/~~([^~]+)~~/g, '$1');
             x = x.replace(/\u0001(\d+)\u0001/g, (m, i) => codes[+i]);
             return x.replace(/\u0003(\d+)\u0003/g, (m, i) => esc[+i]);
@@ -2653,17 +2695,28 @@ ctx.text,
         }
 
         /* ---- 貼上嘅時候，認唔認得出啲 Markdown 符號 ---- */
+        const MD_BOLD_STAR   = /\*\*(?!\s|\*)(?:(?!\*\*).)*?[^\s*]\*\*/;
+        const MD_BOLD_UNDER  = /(?:^|[^A-Za-z0-9_])__(?!\s|_)(?:(?!__).)*?[^\s_]__(?![A-Za-z0-9_])/;
+        const MD_INLINE_CODE = /`[^`\n]+`/;
+        const MD_STRIKE      = /~~[^~\n]+~~/;
+        const MD_LINK        = /\[[^\]]+\]\([^)\s]+\)/;
+        const MD_ENTITY      = /&#(?:x[0-9a-fA-F]{2,6}|[0-9]{2,7});/;
+
         function looksLikeMarkdown(t) {
             if (!t) return false;
             t = normalizePasted(t);
-            return /\*\*[^*\n]+\*\*/.test(t)              // **粗體**
+            return MD_BOLD_STAR.test(t)                   // **粗體**
+                || MD_BOLD_UNDER.test(t)                  // __粗體__
                 || /^\s*#{1,6}\s+\S/m.test(t)             // # 標題
                 || /^[ \t]*[-*+]\s+\S/m.test(t)           // - 列點
                 || /^[ \t]*\d+[.)]\s+\S/m.test(t)         // 1. 編號
                 || /```/.test(t)                          // 程式碼區塊
+                || MD_INLINE_CODE.test(t)                 // `行內程式碼`
+                || MD_STRIKE.test(t)                      // ~~刪除線~~
                 || /^\s*>\s+\S/m.test(t)                  // > 引言
-                || /\[[^\]]+\]\([^)\s]+\)/.test(t)        // [文字](網址)
+                || MD_LINK.test(t)                        // [文字](網址)
                 || mdHasTable(t)                          // | 表格 |（同轉換器用同一套規則）
+                || MD_ENTITY.test(t)                      // &#x793A; 之類 HTML 字元編碼
                 // 連續嘅反斜線轉義，例如傳真封面嗰啲 \_\_\_\_ 填充橫線。
                 // 特登要求「連續兩個或以上」同埋限死幾個常見符號，
                 // 唔係嘅話貼段 regex（例如 \d+\.\d+）都會俾人當成 Markdown 拆咗佢。
@@ -2673,7 +2726,13 @@ ctx.text,
         function strongMarkdown(t) {
             if (!t) return false;
             t = normalizePasted(t);
-            return /\*\*[^*\n]+\*\*/.test(t) || /^\s*#{1,6}\s+\S/m.test(t) || /```/.test(t) || mdHasTable(t);
+            return MD_BOLD_STAR.test(t)
+                || MD_BOLD_UNDER.test(t)
+                || /^\s*#{1,6}\s+\S/m.test(t)
+                || /```/.test(t)
+                || MD_STRIKE.test(t)
+                || MD_LINK.test(t)
+                || mdHasTable(t);
         }
 
         async function aiCopyAs(md, fmt) {
