@@ -54,15 +54,17 @@
         /* 由 Markdown 轉出嚟嘅結構，喺方格入面嘅樣 */
         .box-content h2, .box-content h3, .box-content h4 { margin: 16px 0 6px; line-height: 1.4; color: #2c3e50; }
         .box-content h2 { font-size: 20px; } .box-content h3 { font-size: 17px; } .box-content h4 { font-size: 15px; }
-        .box-content ul, .box-content ol { margin: 6px 0; padding-left: 26px; }
+        .box-content ul, .box-content ol { margin: 0.8em 0; padding-left: 26px; }
         .box-content li { margin: 4px 0; }
         .box-content li > p { margin: 4px 0; }
         .box-content li > ul, .box-content li > ol { margin: 4px 0; }
         .box-content hr { border: none; border-top: 1px solid #e1e6ea; margin: 16px 0; }
-        .box-content blockquote { margin: 8px 0; padding: 4px 14px; border-left: 3px solid #d4dbe0; color: #5d6d7e; }
-        .box-content p { margin: 8px 0; }
-        .box-content table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 14px; }
-        .box-content th, .box-content td { border: 1px solid #d5dbe0; padding: 7px 11px; }
+        .box-content blockquote { margin: 10px 0; padding: 4px 14px; border-left: 3px solid #d4dbe0; color: #5d6d7e; }
+        .box-content p { margin: 0.9em 0; }
+        .box-content > p:first-child { margin-top: 0; }
+        .box-content > p:last-child { margin-bottom: 0; }
+        .box-content table { border-collapse: collapse; width: 100%; margin: 14px 0; font-size: 14px; }
+        .box-content th, .box-content td { border: 1px solid #d5dbe0; padding: 8px 11px; vertical-align: top; }
         .box-content th { background: #f1f3f7; font-weight: bold; }
         .ai-bubble table { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 12.5px; }
         .ai-bubble th, .ai-bubble td { border: 1px solid #d8dee6; padding: 5px 8px; }
@@ -1217,11 +1219,11 @@
             const hasRealTags = /<(strong|b|em|i|h[1-6]|ul|ol|li|table|pre|blockquote)\b/i.test(cleanHtml);
             const hasPre = /<pre\b/i.test(cleanHtml);
             //  · 文字入面有 **粗體** / __粗體__ / # 標題 / ``` / | 表格 | / ~~刪除線~~ / [連結](網址) → 一定係 Markdown 原始碼，轉佢
-            //  · 唔係程式碼區塊（<pre>）而內文有 `行內程式碼` 或 &#x...; 編碼 → 都係未轉換嘅 Markdown，轉佢
+            //  · 唔係程式碼區塊（<pre>）而內文有 `行內程式碼`、&#x...; 編碼或 <br> 換行 → 都係未轉換嘅 Markdown，轉佢
             //  · 冇真格式 tag 而又似 Markdown → 都轉
             //  · 其餘就用返 HTML（例如由 Word、網頁複製過嚟嗰啲真格式）
             if (strongMarkdown(text)
-                || (!hasPre && (MD_INLINE_CODE.test(text) || MD_ENTITY.test(text)))
+                || (!hasPre && (MD_INLINE_CODE.test(text) || MD_ENTITY.test(text) || MD_BR.test(text)))
                 || (!hasRealTags && looksLikeMarkdown(text)))
                 return { html: aiConvert(text, 'html'), converted: true };
             if (cleanHtml.trim()) return { html: cleanHtml, converted: false };
@@ -2375,26 +2377,29 @@ ctx.text,
         function aiInlineHtml(t) {
             const codes = [], esc = [], urls = [];
             let h = String(t);
-            // 1) 先抽走 `code`：入面嘅嘢一律原封不動（連反斜線同 &#x...; 都唔拆）
+            // 1) 先抽走 `code`：入面嘅嘢一律原封不動（連反斜線、<br> 同 &#x...; 都唔拆）
             h = h.replace(/`([^`]+)`/g, (m, c) => { codes.push(c); return '\u0001' + (codes.length - 1) + '\u0001'; });
             // 2) 再抽走反斜線轉義
             h = aiPullEscapes(h, esc);
-            // 3) 解碼 &#x793A; 之類嘅 HTML 字元編碼
+            // 3) 留起合法嘅 <br> / <br/> 換行標籤（擺喺 decodeEntities 之前，防 &#x3C;br&#x3E; 繞過）
+            h = h.replace(/<br\s*\/?>/gi, '\u0007');
+            // 4) 解碼 &#x793A; 之類嘅 HTML 字元編碼
             h = aiDecodeEntities(h);
-            // 4) 做 HTML escape，再先收起連結網址（避免網址入面嘅 _ 或 * 俾下面粗體／斜體搞爛）
+            // 5) 做 HTML escape，再先收起連結網址（避免網址入面嘅 _ 或 * 俾下面粗體／斜體搞爛）
             h = aiEscape(h);
             h = h.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, label, url) => {
                 if (/^\s*javascript:/i.test(url)) return label;
                 urls.push(url);
                 return '\u0004' + (urls.length - 1) + '\u0005' + label + '\u0006';
             });
-            // 5) 粗體／斜體／刪除線（同時支援 **...** 同 __...__，並避開 UD-Q4_K_XL 呢啲英文詞入面嘅底線）
+            // 6) 粗體／斜體／刪除線（同時支援 **...** 同 __...__，並避開 UD-Q4_K_XL 呢啲英文詞入面嘅底線）
             h = h.replace(/(^|[^A-Za-z0-9_])___(?!\s|_)((?:(?!___).)*?[^\s_])___(?![A-Za-z0-9_])/g, '$1<strong><em>$2</em></strong>');
             h = h.replace(/\*\*(?!\s|\*)((?:(?!\*\*).)*?[^\s*])\*\*/g, '<strong>$1</strong>');
             h = h.replace(/(^|[^A-Za-z0-9_])__(?!\s|_)((?:(?!__).)*?[^\s_])__(?![A-Za-z0-9_])/g, '$1<strong>$2</strong>');
             h = h.replace(/(^|[^*])\*(?!\s)([^*\n]*?[^\s*])\*(?!\*)/g, '$1<em>$2</em>');
             h = h.replace(/(^|[^A-Za-z0-9_])_(?!\s|_)([^_\n]*?[^\s_])_(?![A-Za-z0-9_])/g, '$1<em>$2</em>');
             h = h.replace(/~~([^~]+)~~/g, '<s>$1</s>');
+            h = h.replace(/\u0007/g, '<br>');
             h = h.replace(/\u0004(\d+)\u0005([\s\S]*?)\u0006/g, (m, i, label) =>
                 '<a href="' + urls[+i].replace(/"/g, '&quot;') + '">' + label + '</a>');
             h = h.replace(/\u0001(\d+)\u0001/g, (m, i) =>
@@ -2406,6 +2411,7 @@ ctx.text,
             let x = String(t);
             x = x.replace(/`([^`]+)`/g, (m, c) => { codes.push(c); return '\u0001' + (codes.length - 1) + '\u0001'; });
             x = aiPullEscapes(x, esc);
+            x = x.replace(/<br\s*\/?>/gi, '\n');
             x = aiDecodeEntities(x);
             x = x.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '$1 ($2)');
             // ⚠ 要先收起粗體先至轉斜體：唔係嘅話 **粗體** 變咗 *粗體* 之後，
@@ -2424,6 +2430,7 @@ ctx.text,
             let x = String(t);
             x = x.replace(/`([^`]+)`/g, (m, c) => { codes.push(c); return '\u0001' + (codes.length - 1) + '\u0001'; });
             x = aiPullEscapes(x, esc);
+            x = x.replace(/<br\s*\/?>/gi, '\n');
             x = aiDecodeEntities(x);
             x = x.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '$1（$2）')
                  .replace(/(^|[^A-Za-z0-9_])___(?!\s|_)((?:(?!___).)*?[^\s_])___(?![A-Za-z0-9_])/g, '$1$2')
@@ -2454,24 +2461,145 @@ ctx.text,
             if (!t.includes('|') || !t.includes('-')) return false;
             return /^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$/.test(t);
         }
-        function aiIsTableRow(l) { return /^\s*\|.*\|\s*$/.test(l); }
+        function aiEndsWithPipe(l) { return /(?:^|[^\\])(?:\\\\)*\|\s*$/.test(l); }
+        function aiIsTableRow(l) { return /^\s*\|/.test(l) && aiEndsWithPipe(l) && String(l).trim().length > 1; }
+        // 支援冇左右外框直線嘅 GFM 表格行（例如：A | B | C）
+        function aiLooksLikeTableRow(l) {
+            return aiIsTableRow(l) || (/(?:^|[^\\])\|/.test(l) && !/^\s*(?:#{1,6}\s+|```|>|[-*+]\s+|\d+[.)]\s+)/.test(l));
+        }
         // 由第 i 行之後，搵下一行唔係空白嘅行（搵唔到就 -1）
         function aiNextNonBlank(lines, i) {
             for (let k = i; k < lines.length; k++) if (lines[k].trim()) return k;
             return -1;
         }
+        function aiSplitRow(l) {
+            return String(l).trim()
+                .replace(/\\\|/g, '\u0008')
+                .replace(/^\|/, '').replace(/\|$/, '')
+                .split('|')
+                .map(c => c.replace(/\u0008/g, '\\|').trim());
+        }
+        // 合併被 <br> 換行或者軟換行拆成多行嘅表格行（表頭同內容行都處理），
+        // 俾 mdHasTable() 同 aiConvert() 共用，確保「認得到」就一定「轉得到」。
+        function aiJoinTableFragments(parts) {
+            let acc = '';
+            for (let p = 0; p < parts.length; p++) {
+                const { text, hadBlank } = parts[p];
+                const piece = text.trim();
+                if (!acc) {
+                    acc = piece;
+                } else {
+                    const prevEndsBr = /<br\s*\/?>\s*$/i.test(acc);
+                    const nextStartsBr = /^<br\s*\/?>/i.test(piece);
+                    if (prevEndsBr || nextStartsBr) {
+                        acc += (hadBlank && !prevEndsBr ? '<br>' : '') + piece;
+                    } else {
+                        acc += (hadBlank ? '<br><br>' : '<br>') + piece;
+                    }
+                }
+            }
+            return acc;
+        }
+        function aiPrepareTableLines(lines) {
+            const out = [];
+            let inCode = false;
+            let inTable = false;
+            let tableCols = 0;
+
+            for (let i = 0; i < lines.length; i++) {
+                const line = lines[i];
+                if (/^\s*```/.test(line)) {
+                    inCode = !inCode;
+                    inTable = false;
+                    tableCols = 0;
+                    out.push(line);
+                    continue;
+                }
+                if (inCode) { out.push(line); continue; }
+
+                // 已經完整嘅一行，或者空行
+                if (!line.trim()) {
+                    out.push(line);
+                    continue;
+                }
+                if (aiIsTableSep(line)) {
+                    // 上一個非空輸出如果係表格行，就正式進入表格主體
+                    let prev = out.length - 1;
+                    while (prev >= 0 && !out[prev].trim()) prev--;
+                    if (prev >= 0 && aiLooksLikeTableRow(out[prev])) {
+                        inTable = true;
+                        tableCols = aiSplitRow(line).length;
+                    }
+                    out.push(line);
+                    continue;
+                }
+
+                // 未收口嘅管線行：以 | 開頭但冇以 | 結尾 → 嘗試向後搵返同一行嘅剩餘部分
+                if (/^\s*\|/.test(line) && !aiEndsWithPipe(line)) {
+                    const lead = (line.match(/^([ \t]*)/) || ['', ''])[1];
+                    const parts = [{ text: line, hadBlank: false }];
+                    let foundEnd = -1;
+                    let blankRun = 0;
+                    let pendingBlank = false;
+                    const maxLook = Math.min(lines.length - 1, i + 30);
+
+                    for (let k = i + 1; k <= maxLook; k++) {
+                        const nl = lines[k];
+                        if (!nl.trim()) {
+                            blankRun++;
+                            if (blankRun > 1) break;
+                            pendingBlank = true;
+                            continue;
+                        }
+                        blankRun = 0;
+                        if (/^\s*```/.test(nl) || aiIsTableSep(nl) || /^\s*#{1,6}\s+/.test(nl) || /^\s*\|/.test(nl)) break;
+
+                        parts.push({ text: nl, hadBlank: pendingBlank });
+                        pendingBlank = false;
+
+                        if (aiEndsWithPipe(nl)) {
+                            const nextNb = aiNextNonBlank(lines, k + 1);
+                            if (nextNb !== -1 && aiIsTableSep(lines[nextNb])) {
+                                // 後面緊接 |---|，確定係多行表頭
+                                foundEnd = k;
+                                break;
+                            }
+                            if (inTable) {
+                                const joined = aiJoinTableFragments(parts);
+                                const nextStartsNew = nextNb === -1 || /^\s*\|/.test(lines[nextNb])
+                                    || /^\s*(?:```|#{1,6}\s+)/.test(lines[nextNb]) || aiIsTableSep(lines[nextNb]);
+                                if (aiSplitRow(joined).length >= tableCols || nextStartsNew) {
+                                    foundEnd = k;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    if (foundEnd !== -1) {
+                        out.push(lead + aiJoinTableFragments(parts));
+                        i = foundEnd;
+                        continue;
+                    }
+                }
+
+                if (inTable && !aiLooksLikeTableRow(line)) {
+                    inTable = false;
+                    tableCols = 0;
+                }
+                out.push(line);
+            }
+            return out;
+        }
         // 「認表格」同「轉表格」一定要用同一套規則，唔係就會出現認到但轉唔到、或者轉到但認唔到
         function mdHasTable(t) {
-            const lines = normalizePasted(t).split('\n');
+            const lines = aiPrepareTableLines(normalizePasted(t).split('\n'));
             for (let i = 0; i < lines.length; i++) {
-                if (!aiIsTableRow(lines[i])) continue;
+                if (!aiLooksLikeTableRow(lines[i])) continue;
                 const n = aiNextNonBlank(lines, i + 1);
-                if (n !== -1 && aiIsTableSep(lines[n])) return true;
+                if (n !== -1 && aiIsTableSep(lines[n]) && aiSplitRow(lines[i]).length >= 2 && aiSplitRow(lines[n]).length >= 2) return true;
             }
             return false;
-        }
-        function aiSplitRow(l) {
-            return String(l).trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
         }
         function aiAlignOf(cell) {
             const t = String(cell).trim();
@@ -2496,10 +2624,10 @@ ctx.text,
         }
 
         function aiConvert(md, mode) {
-            const lines = normalizePasted(md).split('\n');
+            const lines = aiPrepareTableLines(normalizePasted(md).split('\n'));
             const inline = mode === 'html' ? aiInlineHtml : (mode === 'wa' ? aiInlineWa : aiInlinePlain);
             const out = [];
-            let inCode = false, code = [], codeIndent = 0;
+            let inCode = false, code = [], codeIndent = 0, blankRun = 0;
             // 巢狀清單：[{ tag:'ul'|'ol', indent:縮排空格數, liOpen:有冇未收口嘅<li>, nextNum:下一個預期編號 }]
             const stack = [];
 
@@ -2542,6 +2670,7 @@ ctx.text,
                 const line = lines[i];
 
                 if (/^\s*```/.test(line)) {
+                    blankRun = 0;
                     if (inCode) {
                         flushCode();
                         inCode = false;
@@ -2578,21 +2707,28 @@ ctx.text,
                         closeAllLists();
                         if (mode !== 'html') out.push('');
                     }
+                    // 連續兩行或以上空行：保留多出嚟嘅空行（單一空行已經由段落間距呈現）
+                    if (mode === 'html' && !stack.length && out.length) {
+                        blankRun++;
+                        if (blankRun >= 2) out.push('<p><br></p>');
+                    }
                     continue;
                 }
+                blankRun = 0;
 
                 // ---- 表格：一行 |…|…| 之後跟住一行 |---|---| ----
-                // （中間夾咗空行都照認：有啲地方複製出嚟每行之間會多咗一行空行）
-                const sepAt = aiIsTableRow(line) ? aiNextNonBlank(lines, i + 1) : -1;
-                if (sepAt !== -1 && aiIsTableSep(lines[sepAt])) {
+                // （中間夾咗空行、或者表頭／內容俾 <br> 換行拆成多行都照認）
+                const sepAt = aiLooksLikeTableRow(line) ? aiNextNonBlank(lines, i + 1) : -1;
+                if (sepAt !== -1 && aiIsTableSep(lines[sepAt]) && aiSplitRow(line).length >= 2 && aiSplitRow(lines[sepAt]).length >= 2) {
                     adjustListsForBlock(aiLineIndent(line));
+                    const strictPipe = aiIsTableRow(line);
                     const head = aiSplitRow(line);
                     const aligns = aiSplitRow(lines[sepAt]).map(aiAlignOf);
                     const rows = [];
                     let j = sepAt + 1;
                     while (true) {
                         const n = aiNextNonBlank(lines, j);
-                        if (n === -1 || !aiIsTableRow(lines[n])) break;
+                        if (n === -1 || !(strictPipe ? aiIsTableRow(lines[n]) : aiLooksLikeTableRow(lines[n]))) break;
                         // 隔咗空行先見到嘅 |…|，如果下面跟住 |---|，其實係下一個新表格嘅表頭，唔好食埋
                         if (n > j) {
                             const after = aiNextNonBlank(lines, n + 1);
@@ -2604,8 +2740,8 @@ ctx.text,
                     i = j - 1;
 
                     if (mode === 'html') {
-                        const bd = 'border:1px solid #d5dbe0;padding:7px 11px;';
-                        let t = '<table style="border-collapse:collapse;width:100%;margin:12px 0;font-size:14px">';
+                        const bd = 'border:1px solid #d5dbe0;padding:8px 11px;vertical-align:top;';
+                        let t = '<table style="border-collapse:collapse;width:100%;margin:14px 0;font-size:14px">';
                         t += '<thead><tr>' + head.map((c, k) =>
                             `<th style="${bd}background:#f1f3f7;text-align:${aligns[k] || 'left'};font-weight:bold">${inline(c)}</th>`).join('') + '</tr></thead>';
                         t += '<tbody>' + rows.map(r => '<tr>' + head.map((_, k) =>
@@ -2701,6 +2837,7 @@ ctx.text,
         const MD_STRIKE      = /~~[^~\n]+~~/;
         const MD_LINK        = /\[[^\]]+\]\([^)\s]+\)/;
         const MD_ENTITY      = /&#(?:x[0-9a-fA-F]{2,6}|[0-9]{2,7});/;
+        const MD_BR          = /<br\s*\/?>/i;
 
         function looksLikeMarkdown(t) {
             if (!t) return false;
@@ -2717,6 +2854,7 @@ ctx.text,
                 || MD_LINK.test(t)                        // [文字](網址)
                 || mdHasTable(t)                          // | 表格 |（同轉換器用同一套規則）
                 || MD_ENTITY.test(t)                      // &#x793A; 之類 HTML 字元編碼
+                || MD_BR.test(t)                          // <br> 換行標籤
                 // 連續嘅反斜線轉義，例如傳真封面嗰啲 \_\_\_\_ 填充橫線。
                 // 特登要求「連續兩個或以上」同埋限死幾個常見符號，
                 // 唔係嘅話貼段 regex（例如 \d+\.\d+）都會俾人當成 Markdown 拆咗佢。
