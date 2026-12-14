@@ -130,7 +130,7 @@
         </div>
 
         <div id="editHint">
-            💡 撳<b>分類標題</b>可以攤開／收埋　·　改完標題撳去<b>其他地方</b>就會自動儲存　·　用 <b>☰</b> 可以拖曳排序，仲可以<b>直接拖過另一個區域</b>（會連埋子頁面一齊搬）
+            💡 撳<b>分類標題</b>可以攤開／收埋　·　改完標題撳去<b>其他地方</b>就會自動儲存　·　用 <b>☰</b> 可以拖曳排序或<b>跨區搬遷</b>　·　刪除文章或分類時可揀<b>只移走連結</b>定<b>連同雲端底層一齊徹底刪除</b>
         </div>
 
         <div class="zone-header public-zone" id="publicZoneHeader">🌐 公開區域 <small>（任何人攞到文章連結都開到；目錄本身仍然只有 Admin 見到）</small></div>
@@ -979,6 +979,356 @@
         }
 
         /* ===================================================================
+           刪除文章／分類：俾用戶揀「只移走目錄連結」定「連同雲端底層徹底刪除」
+           ---------------------------------------------------------------
+           · 預設選「只移除目錄連結」，避免一時手快誤刪無法復原。
+           · 會先掃描 page_parents / private_page_parents 檢查有冇子頁面：
+             揀徹底刪除嗰陣可以一併刪走子頁面（唔會留低孤立子頁），
+             或者選擇保留子頁面並自動清走已失效嘅父層級紀錄。
+           =================================================================== */
+        async function inspectSubtree(rootIds, zone) {
+            const P = paths(zone);
+            const snap = await db.ref(P.parents).once('value');
+            const parents = snap.val() || {};
+            const childrenOf = {};
+            Object.keys(parents).forEach(k => {
+                const p = parents[k];
+                (childrenOf[p] = childrenOf[p] || []).push(k);
+            });
+            const allIds = [];
+            const queue = [...rootIds];
+            while (queue.length) {
+                const cur = queue.shift();
+                if (!cur || allIds.indexOf(cur) !== -1) continue;
+                allIds.push(cur);
+                (childrenOf[cur] || []).forEach(c => queue.push(c));
+            }
+            const rootSet = new Set(rootIds);
+            const extraIds = allIds.filter(id => !rootSet.has(id));
+            return { allIds, extraIds, parents };
+        }
+
+        function kcDeleteChoiceModal(opts) {
+            if (!document.getElementById('kcDelStyle')) {
+                const st = document.createElement('style');
+                st.id = 'kcDelStyle';
+                st.textContent =
+                    '.kc-del-ov{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:20001;display:flex;align-items:center;justify-content:center;padding:14px}' +
+                    '.kc-del-box{background:#fff;color:#2c3e50;border-radius:10px;padding:22px;width:min(510px,100%);max-height:88vh;overflow-y:auto;box-shadow:0 12px 34px rgba(0,0,0,.35);font-family:"Helvetica Neue",Arial,sans-serif;box-sizing:border-box}' +
+                    '.kc-del-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 10px}' +
+                    '.kc-del-title{margin:0;font-size:17px;line-height:1.4;word-break:break-word}' +
+                    '.kc-del-zone{font-size:11.5px;font-weight:bold;padding:2px 8px;border-radius:4px;white-space:nowrap}' +
+                    '.kc-del-zone.pub{background:#d6eaf8;color:#2471a3}' +
+                    '.kc-del-zone.pri{background:#fadbd8;color:#c0392b}' +
+                    '.kc-del-list{background:#f8f9fa;border:1px solid #e5e8eb;border-radius:6px;padding:8px 11px;margin:0 0 14px;font-size:12.5px;line-height:1.65;color:#34495e;max-height:140px;overflow-y:auto}' +
+                    '.kc-del-list .kc-del-id{color:#7f8c8d;font-size:11.5px}' +
+                    '.kc-del-opt{display:flex;gap:10px;align-items:flex-start;border:2px solid #dfe4e8;border-radius:8px;padding:11px 12px;margin-bottom:10px;cursor:pointer;transition:border-color .15s,background .15s}' +
+                    '.kc-del-opt input[type="radio"]{margin-top:3px;flex-shrink:0;cursor:pointer}' +
+                    '.kc-del-opt.is-picked{border-color:#3498db;background:#f4faff}' +
+                    '.kc-del-opt.is-danger.is-picked{border-color:#e74c3c;background:#fff5f5}' +
+                    '.kc-del-opt-body{flex:1;min-width:0}' +
+                    '.kc-del-opt-title{font-weight:bold;font-size:14px;margin-bottom:3px}' +
+                    '.kc-del-opt.is-danger .kc-del-opt-title{color:#c0392b}' +
+                    '.kc-del-opt-desc{font-size:12.5px;color:#5d6d7e;line-height:1.55}' +
+                    '.kc-del-sub{margin-top:9px;padding:8px 10px;border-radius:6px;background:#fef9e7;border:1px solid #f5d76e;font-size:12.5px;color:#7d6608;line-height:1.55}' +
+                    '.kc-del-sub label{display:flex;gap:8px;align-items:flex-start;cursor:pointer}' +
+                    '.kc-del-sub input[type="checkbox"]{margin-top:3px;flex-shrink:0;cursor:pointer}' +
+                    '.kc-del-sub.is-dim{opacity:.55}' +
+                    '.kc-del-sub-note{font-size:11.5px;color:#8a7215;margin-top:4px;padding-left:21px}' +
+                    '.kc-del-row{display:flex;gap:8px;justify-content:flex-end;margin-top:16px;flex-wrap:wrap}' +
+                    '.kc-del-row button{border:none;border-radius:6px;padding:9px 16px;font-weight:bold;cursor:pointer;font-size:13.5px}' +
+                    '.kc-del-cancel{background:#bdc3c7;color:#2c3e50}' +
+                    '.kc-del-ok{background:#3498db;color:#fff}' +
+                    '.kc-del-ok.is-danger{background:#e74c3c;color:#fff}';
+                document.head.appendChild(st);
+            }
+
+            return new Promise(resolve => {
+                const ov = document.createElement('div');
+                ov.className = 'kc-del-ov';
+
+                const box = document.createElement('div');
+                box.className = 'kc-del-box';
+                box.setAttribute('role', 'dialog');
+                box.setAttribute('aria-modal', 'true');
+
+                // Header
+                const head = document.createElement('div');
+                head.className = 'kc-del-head';
+                const h3 = document.createElement('h3');
+                h3.className = 'kc-del-title';
+                h3.textContent = opts.title;
+                const zTag = document.createElement('span');
+                zTag.className = 'kc-del-zone ' + (opts.zone === 'private' ? 'pri' : 'pub');
+                zTag.textContent = opts.zone === 'private' ? '🔒 私人區' : '🌐 公開區';
+                head.appendChild(h3);
+                head.appendChild(zTag);
+                box.appendChild(head);
+
+                // Affected list
+                const listBox = document.createElement('div');
+                listBox.className = 'kc-del-list';
+                const maxShow = 8;
+                opts.items.slice(0, maxShow).forEach(it => {
+                    const row = document.createElement('div');
+                    row.appendChild(document.createTextNode('· ' + it.label + ' '));
+                    const idSpan = document.createElement('span');
+                    idSpan.className = 'kc-del-id';
+                    idSpan.textContent = '(' + it.id + ')';
+                    row.appendChild(idSpan);
+                    listBox.appendChild(row);
+                });
+                if (opts.items.length > maxShow) {
+                    const more = document.createElement('div');
+                    more.className = 'kc-del-id';
+                    more.textContent = `… 仲有另外 ${opts.items.length - maxShow} 篇（合共 ${opts.items.length} 篇文章）`;
+                    listBox.appendChild(more);
+                }
+                if (opts.extraIds.length > 0) {
+                    const subInfo = document.createElement('div');
+                    subInfo.style.cssText = 'margin-top:5px;color:#b9770e;font-weight:bold;';
+                    subInfo.textContent = `↳ 偵測到佢哋下面仲有 ${opts.extraIds.length} 個子頁面（連同子頁面共 ${opts.items.length + opts.extraIds.length} 頁）`;
+                    listBox.appendChild(subInfo);
+                }
+                box.appendChild(listBox);
+
+                const radioName = 'kcDelMode_' + Math.random().toString(36).slice(2, 8);
+
+                // Option 1: Remove link only
+                const opt1 = document.createElement('div');
+                opt1.className = 'kc-del-opt is-picked';
+                const r1 = document.createElement('input');
+                r1.type = 'radio'; r1.name = radioName; r1.value = 'link_only'; r1.checked = true;
+                const b1 = document.createElement('div'); b1.className = 'kc-del-opt-body';
+                const t1 = document.createElement('div'); t1.className = 'kc-del-opt-title';
+                t1.textContent = opts.isCategory ? '🔗 只刪除分類同目錄連結（保留底層文章）' : '🔗 只移除目錄連結（保留底層文章）';
+                const d1 = document.createElement('div'); d1.className = 'kc-del-opt-desc';
+                d1.textContent = opts.isCategory
+                    ? `文章內容同子頁面仍然保留喺雲端，唔會唔見。日後可以去後台睇返，或者用「🔗 連結舊文章」加返入目錄。`
+                    : `只喺目錄拎走呢條連結，文章內容同子頁面仍然保留喺雲端。日後可用「🔗 連結舊文章」加返，或去後台管理。`;
+                b1.appendChild(t1); b1.appendChild(d1);
+                opt1.appendChild(r1); opt1.appendChild(b1);
+                opt1.addEventListener('click', () => { r1.checked = true; syncUI(); });
+                box.appendChild(opt1);
+
+                // Option 2: Delete from cloud DB permanently
+                const opt2 = document.createElement('div');
+                opt2.className = 'kc-del-opt is-danger';
+                const r2 = document.createElement('input');
+                r2.type = 'radio'; r2.name = radioName; r2.value = 'delete_db';
+                const b2 = document.createElement('div'); b2.className = 'kc-del-opt-body';
+                const t2 = document.createElement('div'); t2.className = 'kc-del-opt-title';
+                t2.textContent = opts.isCategory
+                    ? `🗑️ 徹底刪除分類，並從雲端底層永久刪除入面嘅文章`
+                    : `🗑️ 徹底刪除：連同雲端底層文章資料一齊永久刪走`;
+                const d2 = document.createElement('div'); d2.className = 'kc-del-opt-desc';
+                d2.textContent = `會從資料庫永久刪除文章內容、標題同父層級紀錄，唔會留低孤立頁面。刪除後無法復原！`;
+                b2.appendChild(t2); b2.appendChild(d2);
+
+                let subCheck = null, subWrap = null;
+                if (opts.extraIds.length > 0) {
+                    subWrap = document.createElement('div');
+                    subWrap.className = 'kc-del-sub is-dim';
+                    const subLbl = document.createElement('label');
+                    subCheck = document.createElement('input');
+                    subCheck.type = 'checkbox';
+                    subCheck.checked = true;
+                    subCheck.disabled = true;
+                    const subTxt = document.createElement('span');
+                    subTxt.textContent = `連埋下面 ${opts.extraIds.length} 個子頁面一齊徹底刪除（合共 ${opts.items.length + opts.extraIds.length} 頁，唔留低孤立子頁）`;
+                    subLbl.appendChild(subCheck); subLbl.appendChild(subTxt);
+                    const subNote = document.createElement('div');
+                    subNote.className = 'kc-del-sub-note';
+                    subNote.textContent = '唔剔嘅話，子頁面會保留喺雲端，並清空失效嘅父層級紀錄，方便之後喺後台處理。';
+                    subWrap.appendChild(subLbl); subWrap.appendChild(subNote);
+                    subWrap.addEventListener('click', e => {
+                        if (r2.checked) e.stopPropagation();
+                    });
+                    b2.appendChild(subWrap);
+                }
+
+                opt2.appendChild(r2); opt2.appendChild(b2);
+                opt2.addEventListener('click', () => { r2.checked = true; syncUI(); });
+                box.appendChild(opt2);
+
+                // Buttons
+                const row = document.createElement('div');
+                row.className = 'kc-del-row';
+                const cancelBtn = document.createElement('button');
+                cancelBtn.type = 'button'; cancelBtn.className = 'kc-del-cancel'; cancelBtn.textContent = '取消';
+                const okBtn = document.createElement('button');
+                okBtn.type = 'button'; okBtn.className = 'kc-del-ok';
+                row.appendChild(cancelBtn); row.appendChild(okBtn);
+                box.appendChild(row);
+
+                ov.appendChild(box);
+                // 唔俾 mousedown 傳出去，避免觸發「撳出面自動儲存」
+                ov.addEventListener('mousedown', e => e.stopPropagation());
+
+                function syncUI() {
+                    const danger = r2.checked;
+                    opt1.classList.toggle('is-picked', !danger);
+                    opt2.classList.toggle('is-picked', danger);
+                    if (subCheck && subWrap) {
+                        subCheck.disabled = !danger;
+                        subWrap.classList.toggle('is-dim', !danger);
+                    }
+                    okBtn.classList.toggle('is-danger', danger);
+                    if (!danger) {
+                        okBtn.textContent = opts.isCategory ? '確定只刪除分類／連結' : '確定只移除連結';
+                    } else {
+                        const count = (subCheck && subCheck.checked)
+                            ? (opts.items.length + opts.extraIds.length)
+                            : opts.items.length;
+                        okBtn.textContent = `🗑️ 確定徹底刪除（共 ${count} 頁）`;
+                    }
+                }
+                r1.addEventListener('change', syncUI);
+                r2.addEventListener('change', syncUI);
+                if (subCheck) subCheck.addEventListener('change', syncUI);
+                syncUI();
+
+                function finish(result) {
+                    document.removeEventListener('keydown', onKey, true);
+                    ov.remove();
+                    resolve(result);
+                }
+                function onKey(e) {
+                    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(null); }
+                }
+                cancelBtn.onclick = () => finish(null);
+                okBtn.onclick = () => {
+                    if (r2.checked) finish({ mode: 'delete_db', includeSubpages: !!(subCheck && subCheck.checked) });
+                    else finish({ mode: 'link_only' });
+                };
+
+                document.addEventListener('keydown', onKey, true);
+                document.body.appendChild(ov);
+                cancelBtn.focus();
+            });
+        }
+
+        async function deletePagesFromDb(idsToDelete, zone, parentsMap) {
+            const P = paths(zone);
+            const delSet = new Set(idsToDelete);
+            const dels = [];
+            idsToDelete.forEach(id => {
+                dels.push(db.ref(P.pages   + '/' + id).remove());
+                dels.push(db.ref(P.titles  + '/' + id).remove());
+                dels.push(db.ref(P.parents + '/' + id).remove());
+            });
+            // 如果用戶選擇保留子頁面，清走佢哋指向「已刪除父頁」嘅舊父層級紀錄，避免麵包屑出現死連結
+            Object.keys(parentsMap || {}).forEach(childId => {
+                if (!delSet.has(childId) && delSet.has(parentsMap[childId])) {
+                    dels.push(db.ref(P.parents + '/' + childId).remove());
+                }
+            });
+            await Promise.all(dels);
+        }
+
+        async function handleDeleteTarget(targetEl, isCategory) {
+            const zone = zoneOf(targetEl);
+            const links = isCategory ? [...targetEl.querySelectorAll('.link-item')] : [targetEl];
+            const seen = new Set();
+            const items = [];
+            links.forEach(it => {
+                const id = idOfLink(it);
+                if (!id || seen.has(id)) return;
+                seen.add(id);
+                const a = it.querySelector('a');
+                const label = a ? a.textContent.replace(/^🔒\s*/, '').trim() : '';
+                items.push({ id, label: label || '(未命名文章)' });
+            });
+
+            // 空分類（或者無效連結）：冇底層文章，直接簡單確認就刪
+            if (items.length === 0) {
+                const msg = isCategory
+                    ? `確定刪除空分類「${(targetEl.querySelector('.cat-title')?.textContent || '').trim() || '未命名分類'}」？`
+                    : '確定移除呢條連結？';
+                if (!(await kcConfirm(msg))) return;
+                targetEl.remove();
+                markDirty(); scheduleAutoSave(); decorateCategories();
+                toast(isCategory ? '已刪除空分類' : '已移除連結');
+                return;
+            }
+
+            let subInfo;
+            try {
+                busy(true, '正在檢查相關文章同子頁面…');
+                subInfo = await inspectSubtree(items.map(x => x.id), zone);
+                busy(false);
+            } catch (err) {
+                busy(false);
+                alert('讀取雲端資料失敗：' + err.message);
+                return;
+            }
+
+            const targetName = isCategory
+                ? ((targetEl.querySelector('.cat-title')?.textContent || '').trim() || '未命名分類')
+                : items[0].label;
+
+            const choice = await kcDeleteChoiceModal({
+                title: isCategory ? `刪除分類「${targetName}」` : `刪除文章「${targetName}」`,
+                zone,
+                isCategory,
+                items,
+                extraIds: subInfo.extraIds
+            });
+            if (!choice) return;
+
+            if (choice.mode === 'link_only') {
+                targetEl.remove();
+                markDirty(); scheduleAutoSave(); decorateCategories();
+                toast(isCategory
+                    ? `已刪除分類（入面 ${items.length} 篇文章內容仍保留喺雲端）`
+                    : '已移除目錄連結（文章內容仍保留喺雲端）');
+                return;
+            }
+
+            // 徹底從底層刪除
+            const idsToDelete = choice.includeSubpages ? subInfo.allIds : items.map(x => x.id);
+
+            // 多於 1 頁或者刪成個分類，再做多一次最後確認防止誤刪
+            if (isCategory || idsToDelete.length > 1) {
+                const zoneLabel = zone === 'private' ? '【🔒 私人區】' : '【🌐 公開區】';
+                const extraTxt = (choice.includeSubpages && subInfo.extraIds.length > 0)
+                    ? `（包含 ${subInfo.extraIds.length} 個子頁面）`
+                    : (subInfo.extraIds.length > 0 ? `（另外 ${subInfo.extraIds.length} 個子頁面會保留喺雲端）` : '');
+                const ok2 = await kcConfirm(
+                    `⚠️ 最後確認：即將從雲端永久刪除 ${zoneLabel} 合共 ${idsToDelete.length} 頁${extraTxt}！\n\n`
+                    + `此操作無法復原，確定繼續？`
+                );
+                if (!ok2) return;
+            }
+
+            try {
+                busy(true, `正在從雲端徹底刪除 ${idsToDelete.length} 頁…`);
+                await deletePagesFromDb(idsToDelete, zone, subInfo.parents);
+
+                targetEl.remove();
+                // 同區其他地方如果剛巧有重複連結指住已被刪除嘅頁，一併清走避免留低死連結
+                const delSet = new Set(idsToDelete);
+                const zoneContainer = zone === 'private' ? privateContent : indexContent;
+                zoneContainer.querySelectorAll('.link-item').forEach(it => {
+                    if (delSet.has(idOfLink(it))) it.remove();
+                });
+
+                decorateCategories();
+                markDirty();
+                clearTimeout(autoSaveTimer);
+                await saveAll(true);
+                busy(false);
+
+                const subNote = (choice.includeSubpages && subInfo.extraIds.length > 0)
+                    ? `（包含 ${subInfo.extraIds.length} 個子頁面）` : '';
+                toast(`🗑️ 已從目錄同雲端徹底刪除 ${idsToDelete.length} 頁${subNote}`);
+            } catch (err) {
+                busy(false);
+                alert('徹底刪除失敗：' + err.message + '\n\n請重新整理頁面確認實際狀態。');
+            }
+        }
+
+        /* ===================================================================
            各個按鈕
            =================================================================== */
         function setupButtons() {
@@ -1055,17 +1405,13 @@
             });
 
             document.querySelectorAll('.del-cat').forEach(btn => {
-                btn.onclick = async function() {
-                    if(!(await kcConfirm('確定刪除分類及所有文章？\n（文章內容仍然留喺雲端，可以喺後台睇返「孤立」頁面）'))) return;
-                    this.closest('.category').remove();
-                    markDirty(); scheduleAutoSave(); decorateCategories();
+                btn.onclick = function() {
+                    handleDeleteTarget(this.closest('.category'), true);
                 };
             });
             document.querySelectorAll('.del-link').forEach(btn => {
-                btn.onclick = async function() {
-                    if(!(await kcConfirm('確定移除連結？\n（文章內容仍然留喺雲端）'))) return;
-                    this.closest('.link-item').remove();
-                    markDirty(); scheduleAutoSave(); decorateCategories();
+                btn.onclick = function() {
+                    handleDeleteTarget(this.closest('.link-item'), false);
                 };
             });
         }
