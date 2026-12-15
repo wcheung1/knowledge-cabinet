@@ -50,7 +50,41 @@
         .box.active .box-header::after { transform: rotate(180deg); }
         .box-content { display: none; padding: 20px; border-top: 1px solid #ecf0f1; }
         .box.active .box-content { display: block; }
-        .box-content a { color: #e74c3c; font-weight: bold; text-decoration: underline; cursor: pointer; background: #fdf2f1; padding: 2px 6px; border-radius: 4px; }
+        .box-content a[href] { color: #e74c3c; font-weight: bold; text-decoration: underline; cursor: pointer; background: #fdf2f1; padding: 2px 6px; border-radius: 4px; }
+        /* 外部網址超連結：用藍色顯示，類似 Word 嘅樣式，同紅色嘅內部子頁面連結清楚區分 */
+        .box-content a[href^="http://"],
+        .box-content a[href^="https://"],
+        .box-content a[href^="//"],
+        .box-content a[href^="mailto:"],
+        .box-content a.kc-ext-link {
+            color: #1565c0;
+            background: #eef6ff;
+            font-weight: 600;
+            text-decoration: underline;
+            text-underline-offset: 2px;
+            padding: 1px 5px;
+            border-radius: 4px;
+            transition: background 0.15s, color 0.15s;
+        }
+        .box-content a[href^="http://"]:hover,
+        .box-content a[href^="https://"]:hover,
+        .box-content a[href^="//"]:hover,
+        .box-content a[href^="mailto:"]:hover,
+        .box-content a.kc-ext-link:hover {
+            color: #0b4a9e;
+            background: #d6e9ff;
+        }
+        .box-content a[href^="http://"]::after,
+        .box-content a[href^="https://"]::after,
+        .box-content a[href^="//"]::after,
+        .box-content a.kc-ext-link::after {
+            content: ' ↗';
+            font-size: 0.78em;
+            opacity: 0.72;
+            text-decoration: none;
+            display: inline-block;
+        }
+        .box-content a[href^="mailto:"]::after { content: ''; }
         /* 由 Markdown 轉出嚟嘅結構，喺方格入面嘅樣 */
         .box-content h2, .box-content h3, .box-content h4 { margin: 16px 0 6px; line-height: 1.4; color: #2c3e50; }
         .box-content h2 { font-size: 20px; } .box-content h3 { font-size: 17px; } .box-content h4 { font-size: 15px; }
@@ -75,7 +109,7 @@
            .active = 「訪客預設」(會存落雲端)；.edit-open = 我編輯緊嗰陣嘅展開狀態(唔會存)。 */
         #mainContainer.editing .box-content { display: none; }
         #mainContainer.editing .box.edit-open .box-content { display: block; }
-        #mainContainer.editing .box-header { cursor: pointer; min-height: 22px; }
+        #mainContainer.editing .box-header { cursor: pointer; min-height: 22px; padding-right: 162px; }
         /* ===== Placeholder：CSS 生成，唔佔字元、唔會存落雲端 =====
            :empty 只對「完全冇 child node」先生效，所以用 .is-empty class 由 JS 標，
            先至捕捉到「得一個 <br>」或者「得個空 <p>」呢啲 contenteditable 常見殘留。 */
@@ -148,6 +182,8 @@
         #mainContainer.editing .box.edit-open .box-content { padding-top: 38px; } /* 留位俾右上角嗰兩粒掣 */
         .el-tools .icon-btn { background: rgba(255,255,255,0.92); color: #2c3e50; border: 1px solid #cbd6dd; margin-left: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
         .el-tools .icon-btn:hover { background: #eaf6ff; border-color: #3498db; }
+        .el-tools .btn-clear-el { color: #c0392b; border-color: #e6b8b3; }
+        .el-tools .btn-clear-el:hover { background: #fdf0ef; border-color: #e74c3c; }
 
         /* 最底工具列（只喺編輯模式出現） */
         #bottomBar { display: none; margin-top: 20px; padding-top: 15px; border-top: 2px dashed #d4eaf2; gap: 8px; flex-wrap: wrap; justify-content: center; }
@@ -281,6 +317,7 @@
         .ai-bubble pre code { background: none; color: inherit; padding: 0; }
         .ai-bubble h3 { font-size: 15px; margin: 10px 0 4px; }
         .ai-bubble ul, .ai-bubble ol { margin: 6px 0; padding-left: 22px; }
+        .ai-bubble a { color: #1565c0; text-decoration: underline; }
 
         .ai-foot { display: flex; gap: 6px; padding: 10px; border-top: 1px solid #e6e9ef; background: #fff; flex-shrink: 0; align-items: flex-end; }
         #aiInput { flex-grow: 1; resize: none; border: 1px solid #cfd6dd; border-radius: 6px; padding: 8px 10px;
@@ -346,6 +383,7 @@
             body { padding: 8px; }
             .container { padding: 14px 12px; border-radius: 8px; }
             .box-header { padding: 13px 38px 13px 14px; }
+            #mainContainer.editing .box-header { padding-right: 148px; }
             .box-header::after { right: 14px; }
             .box-content { padding: 12px 14px; }
             .box-content ul, .box-content ol { padding-left: 20px; }
@@ -794,8 +832,12 @@
 
             db.ref(P_PAGES + '/' + pageId).on('value', snap => {
                 if (!isEditing) {
-                    if(snap.exists()) cabinetContent.innerHTML = snap.val();
-                    else cabinetContent.innerHTML = `<div class="box active"><div class="box-header">新主題</div><div class="box-content"><p>請切換至 Admin 並編輯內容。</p></div></div>`;
+                    if(snap.exists()) {
+                        cabinetContent.innerHTML = snap.val();
+                        normalizeExternalLinks(cabinetContent);
+                    } else {
+                        cabinetContent.innerHTML = `<div class="box active"><div class="box-header">新主題</div><div class="box-content"><p>請切換至 Admin 並編輯內容。</p></div></div>`;
+                    }
                 }
             }, err => { if(err.code === 'PERMISSION_DENIED') showLockedScreen(); });
         }
@@ -924,8 +966,21 @@
         }
 
         cabinetContent.addEventListener('click', e => {
-            if (e.target.closest('.box-toolbar')) return;      // 工具列自己有 onclick
-            if (e.target.closest('a')) return;                 // 唔好阻住連結
+            if (e.target.closest('.box-toolbar, .el-tools')) return; // 工具列／右上角按鈕自己有 onclick
+            const anchor = e.target.closest('a[href]');
+            if (anchor) {
+                const rawHref = (anchor.getAttribute('href') || '').trim();
+                if (isExternalHref(rawHref)) {
+                    const editable = anchor.closest('[contenteditable="true"]');
+                    const targetHref = normalizeHref(rawHref);
+                    if (!editable || e.ctrlKey || e.metaKey) {
+                        // 閱讀模式（或未雙擊解鎖）單擊直接開新分頁；編輯緊嗰陣按住 Ctrl / Cmd 點擊一樣開到（類似 Word）
+                        e.preventDefault();
+                        if (targetHref) window.open(targetHref, '_blank', 'noopener,noreferrer');
+                    }
+                }
+                return;
+            }
             const header = e.target.closest('.box-header');
             if (!header) return;
             const box = header.closest('.box');
@@ -940,7 +995,7 @@
 
         cabinetContent.addEventListener('dblclick', e => {
             if (!isEditing) return;
-            if (e.target.closest('.box-toolbar')) return;
+            if (e.target.closest('.box-toolbar, .el-tools')) return;
             const el = e.target.closest('.box-header, .box-content');
             if (!el) return;
             clearTimeout(clickTimer);                 // 取消單擊嗰下開合
@@ -1184,6 +1239,126 @@
             try { const t = await navigator.clipboard.readText(); return { html: null, text: t }; } catch (e) { return null; }
         }
 
+        /* ===================================================================
+           外部超連結處理：保留貼上嘅 hyperlink、自動開新分頁、套用藍色樣式
+           =================================================================== */
+        function normalizeHref(raw) {
+            let h = String(raw || '').trim();
+            if (!h) return '';
+            if (/^\s*(?:javascript|vbscript|data):/i.test(h)) return '';
+            if (/^www\.[^\s/$.?#][^\s]*$/i.test(h)) h = 'https://' + h;
+            return h;
+        }
+        function isExternalHref(raw) {
+            const h = normalizeHref(raw);
+            if (!h || h.startsWith('#')) return false;
+            if (/^(?:\.\/)?(?:page|index|admin-dashboard)\.html(?:[?#]|$)/i.test(h)) return false;
+            if (/^mailto:/i.test(h)) return true;
+            if (/^(?:https?:\/\/|\/\/)/i.test(h)) {
+                try {
+                    const u = new URL(h, window.location.href);
+                    if (u.origin === window.location.origin && /\/(?:page|index|admin-dashboard)\.html$/i.test(u.pathname)) {
+                        return false;
+                    }
+                } catch (e) {}
+                return true;
+            }
+            return false;
+        }
+        function normalizeLinkElement(a) {
+            const raw = (a.getAttribute('href') || '').trim();
+            if (!raw) return;
+            const href = normalizeHref(raw);
+            if (!href) { a.removeAttribute('href'); return; }
+            if (href !== raw) a.setAttribute('href', href);
+            if (isExternalHref(href)) {
+                a.setAttribute('target', '_blank');
+                a.setAttribute('rel', 'noopener noreferrer');
+                a.classList.add('kc-ext-link');
+                if (!a.getAttribute('title')) a.setAttribute('title', '在新分頁開啟：' + href);
+                // 清走由 Word／網頁帶入嚟嘅 inline 顏色同底色，等藍色超連結樣式一致生效
+                ['color', 'background', 'background-color', 'text-decoration'].forEach(p => a.style.removeProperty(p));
+                if (!a.getAttribute('style') || !a.getAttribute('style').trim()) a.removeAttribute('style');
+                a.querySelectorAll('span, font, u, b, strong, em, i').forEach(ch => {
+                    if (ch.tagName === 'FONT') ch.removeAttribute('color');
+                    ['color', 'background', 'background-color', 'text-decoration'].forEach(p => ch.style.removeProperty(p));
+                    if (ch.hasAttribute('style') && !ch.getAttribute('style').trim()) ch.removeAttribute('style');
+                });
+            }
+        }
+        function normalizeExternalLinks(root) {
+            if (!root || !root.querySelectorAll) return;
+            root.querySelectorAll('a[href]').forEach(normalizeLinkElement);
+        }
+        function splitTrailingUrlPunct(rawUrl) {
+            let url = rawUrl, trail = '';
+            while (url.length) {
+                const last = url[url.length - 1];
+                if (/[.,;:!?'"\]}，。、；：！？）】」』》〉]/.test(last)) {
+                    trail = last + trail;
+                    url = url.slice(0, -1);
+                    continue;
+                }
+                if (last === ')') {
+                    const opens = (url.match(/\(/g) || []).length;
+                    const closes = (url.match(/\)/g) || []).length;
+                    if (closes > opens) {
+                        trail = last + trail;
+                        url = url.slice(0, -1);
+                        continue;
+                    }
+                }
+                break;
+            }
+            return { url, trail };
+        }
+        // 將純文字節點入面嘅裸網址（https://...）自動轉做可點擊嘅外部超連結（跳過 <a> / <code> / <pre>）
+        function linkifyTextNodes(root) {
+            if (!root) return;
+            const doc = root.ownerDocument || document;
+            const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+                acceptNode(node) {
+                    const v = node.nodeValue || '';
+                    if (!/https?:\/\//i.test(v)) return NodeFilter.FILTER_REJECT;
+                    const p = node.parentElement;
+                    if (!p || p.closest('a, code, pre, script, style, .box-toolbar, .el-tools')) return NodeFilter.FILTER_REJECT;
+                    return NodeFilter.FILTER_ACCEPT;
+                }
+            });
+            const nodes = [];
+            while (walker.nextNode()) nodes.push(walker.currentNode);
+            const urlRe = /https?:\/\/[^\s<>"'「」『』【】《》〈〉（）]+/gi;
+            nodes.forEach(node => {
+                const text = node.nodeValue;
+                urlRe.lastIndex = 0;
+                let lastIdx = 0, m, changed = false;
+                const frag = doc.createDocumentFragment();
+                while ((m = urlRe.exec(text)) !== null) {
+                    const { url, trail } = splitTrailingUrlPunct(m[0]);
+                    if (!url || !/^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(url)) continue;
+                    if (m.index > lastIdx) frag.appendChild(doc.createTextNode(text.slice(lastIdx, m.index)));
+                    const a = doc.createElement('a');
+                    a.setAttribute('href', url);
+                    a.textContent = url;
+                    normalizeLinkElement(a);
+                    frag.appendChild(a);
+                    if (trail) frag.appendChild(doc.createTextNode(trail));
+                    lastIdx = m.index + m[0].length;
+                    changed = true;
+                }
+                if (!changed) return;
+                if (lastIdx < text.length) frag.appendChild(doc.createTextNode(text.slice(lastIdx)));
+                node.parentNode.replaceChild(frag, node);
+            });
+        }
+        function linkifyPlainHtml(html) {
+            if (!/https?:\/\//i.test(html)) return html;
+            const d = document.createElement('div');
+            d.innerHTML = html;
+            linkifyTextNodes(d);
+            return d.innerHTML;
+        }
+
         // 貼上嘅嘢會存落雲端再render俾人睇，所以一定要清乾淨先
         function sanitizeHTML(html) {
             const doc = new DOMParser().parseFromString(html, 'text/html');
@@ -1192,9 +1367,17 @@
                 [...el.attributes].forEach(attr => {
                     const n = attr.name.toLowerCase();
                     if (n.startsWith('on') || n === 'contenteditable' || n === 'draggable') el.removeAttribute(attr.name);
-                    if ((n === 'href' || n === 'src') && /^\s*javascript:/i.test(attr.value)) el.removeAttribute(attr.name);
+                    if ((n === 'href' || n === 'src') && /^\s*(?:javascript|vbscript|data):/i.test(attr.value)) el.removeAttribute(attr.name);
                 });
             });
+            // 拆走 Word 複製出嚟冇 href 嘅書籤 <a>，免得留低多餘標籤
+            doc.body.querySelectorAll('a:not([href])').forEach(a => {
+                const parent = a.parentNode;
+                while (a.firstChild) parent.insertBefore(a.firstChild, a);
+                parent.removeChild(a);
+            });
+            normalizeExternalLinks(doc.body);
+            linkifyTextNodes(doc.body);
             const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_COMMENT);
             const comments = []; while (walker.nextNode()) comments.push(walker.currentNode);
             comments.forEach(c => c.remove());
@@ -1215,19 +1398,20 @@
         function decideRichPaste(rawText, rawHtml) {
             const text = normalizePasted(rawText).trim();
             const cleanHtml = rawHtml ? sanitizeHTML(rawHtml) : '';
-            // 剪貼簿嗰份 HTML 有冇真格式？（由純文字複製出嚟嗰啲，多數係一堆 span，冇 tag）
-            const hasRealTags = /<(strong|b|em|i|h[1-6]|ul|ol|li|table|pre|blockquote)\b/i.test(cleanHtml);
+            // 剪貼簿嗰份 HTML 有冇真格式？（包括由網頁／Word 複製過嚟嘅 <a href="..."> 超連結）
+            const hasRealLinks = /<a\b[^>]*\bhref\s*=/i.test(cleanHtml);
+            const hasRealTags = hasRealLinks || /<(strong|b|em|i|h[1-6]|ul|ol|li|table|pre|blockquote)\b/i.test(cleanHtml);
             const hasPre = /<pre\b/i.test(cleanHtml);
             //  · 文字入面有 **粗體** / __粗體__ / # 標題 / ``` / | 表格 | / ~~刪除線~~ / [連結](網址) → 一定係 Markdown 原始碼，轉佢
-            //  · 唔係程式碼區塊（<pre>）而內文有 `行內程式碼`、&#x...; 編碼或 <br> 換行 → 都係未轉換嘅 Markdown，轉佢
-            //  · 冇真格式 tag 而又似 Markdown → 都轉
-            //  · 其餘就用返 HTML（例如由 Word、網頁複製過嚟嗰啲真格式）
+            //  · 唔係程式碼區塊（<pre>）亦冇網頁超連結而內文有 `行內程式碼`、&#x...; 編碼或 <br> 換行 → 都係未轉換嘅 Markdown，轉佢
+            //  · 冇真格式 tag（亦冇超連結）而又似 Markdown → 都轉
+            //  · 其餘就用返 HTML（例如由 Word、網頁複製過嚟嗰啲真格式同超連結）
             if (strongMarkdown(text)
-                || (!hasPre && (MD_INLINE_CODE.test(text) || MD_ENTITY.test(text) || MD_BR.test(text)))
+                || (!hasPre && !hasRealLinks && (MD_INLINE_CODE.test(text) || MD_ENTITY.test(text) || MD_BR.test(text)))
                 || (!hasRealTags && looksLikeMarkdown(text)))
                 return { html: aiConvert(text, 'html'), converted: true };
             if (cleanHtml.trim()) return { html: cleanHtml, converted: false };
-            return { html: escapeHTML(text).replace(/\n/g, '<br>'), converted: false };
+            return { html: linkifyPlainHtml(escapeHTML(text).replace(/\n/g, '<br>')), converted: false };
         }
 
         async function pasteInto(el, opts) {
@@ -1255,10 +1439,40 @@
             } else {
                 el.innerHTML = incoming;
             }
-            markDirty(); commit(); scheduleAutoSave();
+            markDirty(); commit(); refreshPlaceholders(); scheduleAutoSave();
+            const hasLinks = !opts.plainOnly && /<a\b[^>]*\bhref\s*=/i.test(incoming);
             toast(converted
                 ? '✅ 已貼上，順手將 Markdown 符號轉成真格式（唔啱可以 Ctrl+Z）'
-                : '✅ 已貼上（撳錯咗可以 Ctrl+Z）');
+                : (hasLinks ? '✅ 已貼上並保留超連結（點擊可開新分頁，唔啱可以 Ctrl+Z）' : '✅ 已貼上（撳錯咗可以 Ctrl+Z）'));
+        }
+
+        // 一鍵清空標題／內容（會先彈警告視窗確認，清空後仍可用 Ctrl+Z 復原）
+        async function clearElement(el, opts) {
+            if (!el) return;
+            const text = nodeToText(el);
+            const hasMedia = !!el.querySelector('img, table, hr, iframe, video, svg');
+            if (!text && !hasMedia) {
+                toast(`「${opts.label}」本身已經係空嘅`);
+                return;
+            }
+            const preview = text ? (text.length > 60 ? text.slice(0, 60) + '…' : text) : '（圖片／表格等非文字內容）';
+            const ok = await kcConfirm(
+                `⚠️ 確定要一鍵清空呢個區塊嘅「${opts.label}」？\n\n`
+                + `目前${opts.label}：${preview}\n\n`
+                + `（只會清空${opts.label}，唔會刪除成個區塊；撳錯咗可以用 ↩️ 或 Ctrl+Z 復原）`
+            );
+            if (!ok) return;
+
+            flushTyping();
+            const hadHits = !!el.querySelector('mark.kc-hit, .kc-hit-badge');
+            el.innerHTML = '';
+            if (opts.isHeader) el.style.display = 'block';
+            if (hadHits && searchBar.classList.contains('open')) {
+                kcClear();
+                searchCount.textContent = '（內容已更新，請再搵一次）';
+            }
+            markDirty(); commit(); refreshPlaceholders(); scheduleAutoSave();
+            toast(`🧹 已清空${opts.label}（撳錯咗可以 Ctrl+Z 復原）`);
         }
 
         /* ===================================================================
@@ -1369,10 +1583,11 @@
             if (!text && !rawHtml) return;
             const big = text.length > BIG_PASTE_CHARS;
             let { html, converted } = decideRichPaste(text, rawHtml);
-            // 瀏覽器原生貼上同 execCommand('insertHTML') 會靜靜雞食走 <ol start="2"> / <li value="2">，
-            // 令 1, 2, 3, 4 全部重設成 1。見到有編號起點就自己用 Range 插入，保住原編號。
+            // 瀏覽器原生貼上會吞走 <ol start="2">，亦唔會幫外部超連結加開新分頁同統一藍色樣式；
+            // 見到有編號起點或者超連結就自己用 Range 插入。
             const preserveListNums = /<ol\b[^>]*\bstart\s*=/i.test(html) || /<li\b[^>]*\bvalue\s*=/i.test(html);
-            if (!converted && !big && !preserveListNums) return;   // 普通細段 → 由得瀏覽器照舊貼
+            const hasLinks = /<a\b[^>]*\bhref\s*=/i.test(html);
+            if (!converted && !big && !preserveListNums && !hasLinks) return;   // 普通細段 → 由得瀏覽器照舊貼
 
             // preventDefault 一定要喺任何 await 之前做，同埋要趁仲未彈對話框記低游標位置
             e.preventDefault();
@@ -1387,11 +1602,13 @@
                 insertHtmlAtRange(el, range, html);
             } else {
                 // 統一用 insertHtmlAtRange（唔再用 execCommand('insertHTML')）：
-                // 避免瀏覽器刪走 <ol start="..."> 屬性；復原功能已經由我哋自己嘅 Ctrl+Z 快照接手。
+                // 避免瀏覽器刪走 <ol start="..."> 或外部連結屬性；復原功能已經由我哋自己嘅 Ctrl+Z 快照接手。
                 insertHtmlAtRange(el, range, html);
             }
             markDirty(); commit(); refreshPlaceholders(); scheduleAutoSave();
-            toast(converted ? '✅ 已將 Markdown 轉成真格式（唔啱可以 Ctrl+Z）' : '✅ 已貼上（唔啱可以 Ctrl+Z）');
+            toast(converted
+                ? '✅ 已將 Markdown 轉成真格式（唔啱可以 Ctrl+Z）'
+                : (hasLinks ? '✅ 已貼上並保留超連結（點擊可開新分頁，唔啱可以 Ctrl+Z）' : '✅ 已貼上（唔啱可以 Ctrl+Z）'));
         });
 
         /* ===================================================================
@@ -1508,23 +1725,25 @@
             box.insertBefore(toolbar, box.firstChild);
             syncStateBtn(box);
 
-            // --- 標題右上角：複製 / 貼上標題 ---
+            // --- 標題右上角：複製 / 貼上 / 一鍵清空標題 ---
             if (header) {
                 const tTools = document.createElement('div');
                 tTools.className = 'el-tools title-tools';
                 tTools.setAttribute('contenteditable', 'false');
                 tTools.appendChild(mkBtn('', '📋', '複製標題文字', function () { copyElement(header, this); }, true));
                 tTools.appendChild(mkBtn('', '📥', '將剪貼簿內容貼落標題', () => pasteInto(header, { label: '標題', plainOnly: true }), true));
+                tTools.appendChild(mkBtn('btn-clear-el', '🧹', '一鍵清空標題（會先彈視窗確認）', () => clearElement(header, { label: '標題', isHeader: true }), true));
                 box.insertBefore(tTools, header);
             }
 
-            // --- 內容右上角：複製 / 貼上內容 ---
+            // --- 內容右上角：複製 / 貼上 / 一鍵清空內容 ---
             if (content) {
                 const cTools = document.createElement('div');
                 cTools.className = 'el-tools content-tools';
                 cTools.setAttribute('contenteditable', 'false');
                 cTools.appendChild(mkBtn('', '📋', '複製內容（連格式）', function () { copyElement(content, this); }, true));
-                cTools.appendChild(mkBtn('', '📥', '將剪貼簿內容貼落內容', () => pasteInto(content, { label: '內容' }), true));
+                cTools.appendChild(mkBtn('', '📥', '將剪貼簿內容貼落內容', () => pasteInto(content, { label: '內容', isHeader: false }), true));
+                cTools.appendChild(mkBtn('btn-clear-el', '🧹', '一鍵清空內容（會先彈視窗確認）', () => clearElement(content, { label: '內容', isHeader: false }), true));
                 box.insertBefore(cTools, content);
             }
         }
@@ -2385,12 +2604,22 @@ ctx.text,
             h = h.replace(/<br\s*\/?>/gi, '\u0007');
             // 4) 解碼 &#x793A; 之類嘅 HTML 字元編碼
             h = aiDecodeEntities(h);
-            // 5) 做 HTML escape，再先收起連結網址（避免網址入面嘅 _ 或 * 俾下面粗體／斜體搞爛）
+            // 5) 做 HTML escape，再先收起 Markdown 連結同裸網址（避免網址入面嘅 _ 或 * 俾下面粗體／斜體搞爛）
             h = aiEscape(h);
-            h = h.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, label, url) => {
-                if (/^\s*javascript:/i.test(url)) return label;
-                urls.push(url);
+            h = h.replace(/\[([^\]]+)\]\(((?:[^()\s]+|\([^()\s]*\))+)\)/g, (m, label, url) => {
+                const rawUrl = url.replace(/&amp;/g, '&');
+                const safe = normalizeHref(rawUrl);
+                if (!safe) return label;
+                urls.push(safe);
                 return '\u0004' + (urls.length - 1) + '\u0005' + label + '\u0006';
+            });
+            h = h.replace(/https?:\/\/(?:(?!&lt;|&gt;|&quot;)[^\s<>"'「」『』【】《》〈〉（）\u0001-\u0007])+/gi, m => {
+                const { url, trail } = splitTrailingUrlPunct(m);
+                const rawUrl = url.replace(/&amp;/g, '&');
+                const safe = normalizeHref(rawUrl);
+                if (!safe || !/^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(safe)) return m;
+                urls.push(safe);
+                return '\u0004' + (urls.length - 1) + '\u0005' + aiEscape(safe) + '\u0006' + trail;
             });
             // 6) 粗體／斜體／刪除線（同時支援 **...** 同 __...__，並避開 UD-Q4_K_XL 呢啲英文詞入面嘅底線）
             h = h.replace(/(^|[^A-Za-z0-9_])___(?!\s|_)((?:(?!___).)*?[^\s_])___(?![A-Za-z0-9_])/g, '$1<strong><em>$2</em></strong>');
@@ -2400,8 +2629,14 @@ ctx.text,
             h = h.replace(/(^|[^A-Za-z0-9_])_(?!\s|_)([^_\n]*?[^\s_])_(?![A-Za-z0-9_])/g, '$1<em>$2</em>');
             h = h.replace(/~~([^~]+)~~/g, '<s>$1</s>');
             h = h.replace(/\u0007/g, '<br>');
-            h = h.replace(/\u0004(\d+)\u0005([\s\S]*?)\u0006/g, (m, i, label) =>
-                '<a href="' + urls[+i].replace(/"/g, '&quot;') + '">' + label + '</a>');
+            h = h.replace(/\u0004(\d+)\u0005([\s\S]*?)\u0006/g, (m, i, label) => {
+                const u = urls[+i];
+                const hrefAttr = escapeAttr(u);
+                if (isExternalHref(u)) {
+                    return '<a href="' + hrefAttr + '" target="_blank" rel="noopener noreferrer" class="kc-ext-link" title="' + escapeAttr('在新分頁開啟：' + u) + '">' + label + '</a>';
+                }
+                return '<a href="' + hrefAttr + '">' + label + '</a>';
+            });
             h = h.replace(/\u0001(\d+)\u0001/g, (m, i) =>
                 '<code style="font-family:Consolas,Menlo,monospace;background:#f1f3f7;padding:1px 4px;border-radius:3px">' + aiEscape(codes[+i]) + '</code>');
             return h.replace(/\u0003(\d+)\u0003/g, (m, i) => aiEscape(esc[+i]));
